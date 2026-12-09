@@ -1,0 +1,3 @@
+<resources>
+    <string name="notification_listener_description">Lit les notifications des applications sélectionnées pour proposer et envoyer des réponses automatiques selon vos règles.</string>
+</resources>
