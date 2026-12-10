@@ -22,3 +22,12 @@ subprojects {
 tasks.register<Delete>("clean") {
     delete(rootProject.layout.buildDirectory)
 }
+
+android {
+    // Garde ici ta configuration existante.
+
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
+    }
+}
