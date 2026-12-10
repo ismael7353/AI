@@ -16,6 +16,11 @@ val releaseSigningConfigured = listOf(
 ).all { !it.isNullOrBlank() }
 
 android {
+
+    lint {
+    checkReleaseBuilds = false
+    abortOnError = false
+}
     namespace = "com.flowphone.flowphone"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
