@@ -1423,9 +1423,9 @@ class _AutoReplyPageState extends State<AutoReplyPage>
                 const SizedBox(height: 8),
                 Text('Limite par jour : ${_config.dailyLimit} réponses'),
                 Slider(
-                  value: _config.dailyLimit.clamp(5, 100).toDouble(),
+                  value: _config.dailyLimit.clamp(5, 10000).toDouble(),
                   min: 5,
-                  max: 100,
+                  max: 10000,
                   divisions: 19,
                   onChanged: (value) {
                     setState(
