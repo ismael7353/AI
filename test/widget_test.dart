@@ -1,90 +1,49 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flowphone/main.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+const _channel = MethodChannel('com.flowphone.flowphone/auto_reply');
 
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(_channel, (call) async {
+          switch (call.method) {
+            case 'hasNotificationAccess':
+            case 'hasApiKey':
+              return false;
+            case 'getApiKeyProvider':
+              return null;
+            case 'getStats':
+              return {'sentToday': 0, 'history': []};
+            case 'getSupabaseStatus':
+              return {'configured': false, 'signedIn': false};
+            case 'getDiscoveredContacts':
+              return [];
+            default:
+              return null;
+          }
+        });
   });
 
-  testWidgets('dashboard loads starter workflows and navigation', (
+  tearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(_channel, null);
+  });
+
+  testWidgets('AutoReply is the app home and offers only its core screens', (
     tester,
   ) async {
     await tester.pumpWidget(const FlowPhoneApp());
     await tester.pumpAndSettle();
 
-    expect(find.text('Faites place au flow.'), findsOneWidget);
-    expect(find.text('Créer un scénario'), findsOneWidget);
-
-    await tester.tap(find.text('Scénarios'));
-    await tester.pumpAndSettle();
-    expect(find.text('Scénarios'), findsWidgets);
-    expect(find.text('Mon temps focus'), findsOneWidget);
-  });
-
-  testWidgets('running a workflow adds a local history record', (tester) async {
-    await tester.pumpWidget(const FlowPhoneApp());
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.text('Scénarios'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Tester').first);
-    await tester.pump();
-    await tester.pump(const Duration(seconds: 1));
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.text('Journal'));
-    await tester.pumpAndSettle();
-    expect(find.text('Mon temps focus'), findsOneWidget);
-    expect(find.text('1 test enregistré'), findsOneWidget);
-  });
-
-  testWidgets('imports JSON workflows as disabled scenarios', (tester) async {
-    await tester.pumpWidget(const FlowPhoneApp());
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.text('Scénarios'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Importer un JSON'));
-    await tester.pumpAndSettle();
-
-    await tester.enterText(find.byKey(const Key('workflow-import-input')), '''
-      {
-        "format": "flowphone-workflows",
-        "version": 1,
-        "workflows": [{
-          "id": "external-id",
-          "name": "Scénario importé",
-          "description": "Test d’import",
-          "category": "Personnel",
-          "icon": "spark",
-          "active": true,
-          "nodes": [{
-            "type": "trigger",
-            "title": "Déclencheur manuel",
-            "detail": "Lancement manuel"
-          }]
-        }]
-      }
-      ''');
-    expect(
-      tester
-          .widget<TextField>(find.byKey(const Key('workflow-import-input')))
-          .controller!
-          .text,
-      contains('"format"'),
-    );
-    final importButton = tester.widget<FilledButton>(
-      find.widgetWithText(FilledButton, 'Importer'),
-    );
-    expect(importButton.onPressed, isNotNull);
-    await tester.tap(find.text('Importer').last);
-    await tester.pumpAndSettle();
-
-    expect(find.text('Importer des scénarios'), findsNothing);
-    expect(find.textContaining('Import refusé'), findsNothing);
-    expect(find.text('Scénario importé'), findsOneWidget);
-    expect(find.text('En pause'), findsWidgets);
+    expect(find.text('AUTOREPLY AI'), findsOneWidget);
+    expect(find.text('AutoReply'), findsOneWidget);
+    expect(find.text('Capture IA'), findsOneWidget);
+    expect(find.text('Journal'), findsNothing);
+    expect(find.text('Créer'), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 }

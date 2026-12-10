@@ -3,15 +3,9 @@ package com.flowphone.flowphone
 import android.content.ComponentName
 import android.content.Intent
 import android.provider.Settings
-import android.util.Base64
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.plugin.common.MethodChannel
-import java.security.KeyStore
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 
 class MainActivity : FlutterActivity() {
     private val channelName = "com.flowphone.flowphone/auto_reply"
@@ -35,17 +29,50 @@ class MainActivity : FlutterActivity() {
                         getSharedPreferences("auto_reply_secure", MODE_PRIVATE)
                             .getString("api_provider", null)
                     )
+                    "isProviderQuotaBlocked" -> result.success(
+                        AiQuotaGuard.isBlocked(
+                            this,
+                            call.argument<String>("provider").orEmpty()
+                        )
+                    )
+                    "clearProviderQuotaBlock" -> {
+                        val provider = call.argument<String>("provider").orEmpty()
+                        if (provider !in setOf("OpenAI", "Gemini", "OpenRouter")) {
+                            result.error(
+                                "INVALID_PROVIDER",
+                                "Fournisseur IA non pris en charge.",
+                                null
+                            )
+                        } else if (!AiQuotaGuard.clear(this, provider)) {
+                            result.error(
+                                "QUOTA_BLOCK_CLEAR_FAILED",
+                                "Impossible de réactiver le fournisseur sur cet appareil.",
+                                null
+                            )
+                        } else {
+                            result.success(null)
+                        }
+                    }
                     "saveApiKey" -> {
                         val apiKey = call.argument<String>("apiKey")?.trim()
+                        val provider = call.argument<String>("provider").orEmpty()
                         if (apiKey.isNullOrEmpty()) {
                             result.error("INVALID_KEY", "La clé API est vide.", null)
+                        } else if (provider == "OpenRouter" &&
+                            !Regex("^sk-or-v1-[0-9a-f]{64}$").matches(apiKey)
+                        ) {
+                            result.error(
+                                "INVALID_KEY",
+                                "Clé OpenRouter invalide. Utilisez une clé API sk-or-v1- créée dans openrouter.ai/keys, pas un jeton JWT temporaire.",
+                                null
+                            )
                         } else {
                             try {
                                 val encrypted = encrypt(apiKey)
                                 getSharedPreferences("auto_reply_secure", MODE_PRIVATE)
                                     .edit()
                                     .putString("api_key", encrypted)
-                                    .putString("api_provider", call.argument<String>("provider"))
+                                    .putString("api_provider", provider)
                                     .apply()
                                 result.success(null)
                             } catch (exception: Exception) {
@@ -60,6 +87,90 @@ class MainActivity : FlutterActivity() {
                             .remove("api_provider")
                             .apply()
                         result.success(null)
+                    }
+                    "saveSupabaseConfig" -> {
+                        try {
+                            SupabaseConversationStore.saveConfiguration(
+                                this,
+                                call.argument<String>("url").orEmpty(),
+                                call.argument<String>("apiKey").orEmpty()
+                            )
+                            result.success(null)
+                        } catch (exception: IllegalArgumentException) {
+                            result.error("INVALID_SUPABASE_CONFIG", exception.message, null)
+                        } catch (exception: Exception) {
+                            result.error("SUPABASE_CONFIG_FAILED", exception.message, null)
+                        }
+                    }
+                    "getSupabaseStatus" -> {
+                        try {
+                            result.success(SupabaseConversationStore.status(this))
+                        } catch (exception: Exception) {
+                            result.error("SUPABASE_STATUS_FAILED", exception.message, null)
+                        }
+                    }
+                    "testSupabaseConnection" -> {
+                        Thread {
+                            try {
+                                SupabaseConversationStore.testConnection(this)
+                                runOnUiThread {
+                                    result.success(
+                                        mapOf(
+                                            "reachable" to true,
+                                            "message" to "Lecture de la table conversation_messages autorisée."
+                                        )
+                                    )
+                                }
+                            } catch (exception: Exception) {
+                                runOnUiThread {
+                                    result.error(
+                                        "SUPABASE_READ_TEST_FAILED",
+                                        exception.message ?: "La lecture Supabase a échoué.",
+                                        null
+                                    )
+                                }
+                            }
+                        }.start()
+                    }
+                    "authenticateSupabase" -> {
+                        val email = call.argument<String>("email").orEmpty()
+                        val password = call.argument<String>("password").orEmpty()
+                        val createAccount = call.argument<Boolean>("createAccount") ?: false
+                        Thread {
+                            try {
+                                val response = SupabaseConversationStore.authenticate(
+                                    this,
+                                    email,
+                                    password,
+                                    createAccount
+                                )
+                                runOnUiThread { result.success(response) }
+                            } catch (exception: Exception) {
+                                runOnUiThread {
+                                    result.error(
+                                        "SUPABASE_AUTH_FAILED",
+                                        exception.message ?: "Échec de l’authentification Supabase.",
+                                        null
+                                    )
+                                }
+                            }
+                        }.start()
+                    }
+                    "signOutSupabase" -> {
+                        Thread {
+                            try {
+                                SupabaseConversationStore.signOut(this)
+                                runOnUiThread { result.success(null) }
+                            } catch (exception: Exception) {
+                                runOnUiThread {
+                                    result.error(
+                                        "SUPABASE_SIGN_OUT_FAILED",
+                                        exception.message ?: "Échec de la déconnexion Supabase.",
+                                        null
+                                    )
+                                }
+                            }
+                        }.start()
                     }
                     "getStats" -> {
                         val prefs = getSharedPreferences("FlutterSharedPreferences", MODE_PRIVATE)
@@ -78,6 +189,39 @@ class MainActivity : FlutterActivity() {
                         } ?: emptyList<Map<String, Any>>()
                         result.success(mapOf("sentToday" to count, "history" to recent))
                     }
+                    "getDiscoveredContacts" -> {
+                        result.success(AutoReplyContacts.list(this))
+                    }
+                    "suggestReplyFromScreenshot" -> {
+                        val imagePath = call.argument<String>("imagePath")
+                        val extraContext = call.argument<String>("context").orEmpty()
+                        if (imagePath.isNullOrBlank()) {
+                            result.error(
+                                "IMAGE_REQUIRED",
+                                "Choisissez une capture d’écran.",
+                                null
+                            )
+                        } else {
+                            Thread {
+                                try {
+                                    val reply = ScreenshotReplyGenerator.generate(
+                                        this,
+                                        imagePath,
+                                        extraContext
+                                    )
+                                    runOnUiThread { result.success(reply) }
+                                } catch (exception: Exception) {
+                                    runOnUiThread {
+                                        result.error(
+                                            "SCREENSHOT_REPLY_FAILED",
+                                            exception.message ?: "La génération a échoué.",
+                                            null
+                                        )
+                                    }
+                                }
+                            }.start()
+                        }
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -92,31 +236,8 @@ class MainActivity : FlutterActivity() {
         return enabled.split(':').any { it.equals(component, ignoreCase = true) }
     }
 
-    private fun encrypt(value: String): String {
-        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        val key = if (keyStore.containsAlias(keyAlias)) {
-            keyStore.getKey(keyAlias, null) as SecretKey
-        } else {
-            KeyGenerator.getInstance("AES", "AndroidKeyStore").run {
-                init(
-                    android.security.keystore.KeyGenParameterSpec.Builder(
-                        keyAlias,
-                        android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or
-                            android.security.keystore.KeyProperties.PURPOSE_DECRYPT
-                    )
-                        .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
-                        .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
-                        .setRandomizedEncryptionRequired(true)
-                        .build()
-                )
-                generateKey()
-            }
-        }
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key)
-        val encrypted = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
-        return Base64.encodeToString(cipher.iv + encrypted, Base64.NO_WRAP)
-    }
+    private fun encrypt(value: String): String =
+        SecureValueStore.encrypt(keyAlias, value)
 }
 
 private fun org.json.JSONObject.toMap(): Map<String, Any> {
@@ -133,11 +254,5 @@ private fun org.json.JSONObject.toMap(): Map<String, Any> {
 internal fun decryptApiKey(context: android.content.Context): String? {
     val encoded = context.getSharedPreferences("auto_reply_secure", android.content.Context.MODE_PRIVATE)
         .getString("api_key", null) ?: return null
-    val payload = Base64.decode(encoded, Base64.NO_WRAP)
-    if (payload.size <= 12) return null
-    val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-    val key = keyStore.getKey("autoreply-api-key-v1", null) as? SecretKey ?: return null
-    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-    cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, payload.copyOfRange(0, 12)))
-    return String(cipher.doFinal(payload.copyOfRange(12, payload.size)), Charsets.UTF_8)
+    return SecureValueStore.decrypt("autoreply-api-key-v1", encoded)
 }
