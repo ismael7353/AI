@@ -9,6 +9,7 @@ import 'package:flutter/services.dart'
         PlatformException;
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:flowphone/premium_service.dart';
 
 const _screenshotChannel = MethodChannel('com.flowphone.flowphone/auto_reply');
 
@@ -62,6 +63,13 @@ class _ScreenshotReplyPageState extends State<ScreenshotReplyPage> {
   Future<void> _suggestReply() async {
     final image = _image;
     if (image == null || _loading) return;
+    if (!PremiumService.instance.canUseFeature(Feature.screenshotReply)) {
+      _showMessage(
+        'La réponse par capture d\'écran est une fonctionnalité Premium. '
+        'Passez Premium pour l’activer.',
+      );
+      return;
+    }
     setState(() => _loading = true);
     try {
       final suggestion = await _screenshotChannel.invokeMethod<String>(

@@ -5,6 +5,14 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flowphone/screenshot_reply.dart';
+import 'package:flowphone/premium_screen.dart';
+import 'package:flowphone/premium_service.dart';
+import 'package:flowphone/privacy_policy_screen.dart';
+import 'package:flowphone/voice_service.dart';
+import 'package:flowphone/battery_service.dart';
+import 'package:flowphone/foreground_service.dart';
+import 'package:flowphone/referral_screen.dart';
+import 'package:flowphone/referral_service.dart';
 
 const _channel = MethodChannel('com.flowphone.flowphone/auto_reply');
 const _violet = Color(0xFF6658F5);
@@ -353,7 +361,11 @@ class _AutoReplyShellState extends State<AutoReplyShell> {
     body: SafeArea(
       child: IndexedStack(
         index: _tab,
-        children: const [AutoReplyPage(), ScreenshotReplyPage()],
+        children: const [
+          AutoReplyPage(),
+          ScreenshotReplyPage(),
+          PremiumScreen(),
+        ],
       ),
     ),
     bottomNavigationBar: NavigationBar(
@@ -369,6 +381,11 @@ class _AutoReplyShellState extends State<AutoReplyShell> {
           icon: Icon(Icons.image_search_outlined),
           selectedIcon: Icon(Icons.image_search),
           label: 'Capture IA',
+        ),
+        NavigationDestination(
+          icon: Icon(Icons.card_membership_outlined),
+          selectedIcon: Icon(Icons.card_membership),
+          label: 'Premium',
         ),
       ],
     ),
@@ -416,12 +433,27 @@ class _AutoReplyPageState extends State<AutoReplyPage>
   final _supabaseApiKey = TextEditingController();
   final _supabaseEmailController = TextEditingController();
   final _supabasePassword = TextEditingController();
+  final PremiumService _premium = PremiumService.instance;
+  final VoiceService _voice = VoiceService.instance;
+  final BatteryService _battery = BatteryService.instance;
+  final ForegroundService _foreground = ForegroundService.instance;
+  final ReferralService _referral = ReferralService.instance;
+
+  // État de la liste contacts : recherche, tri, pagination
+  String _contactSearch = '';
+  String _contactSort = 'name'; // 'name' ou 'package'
+  int _contactPage = 0;
+  static const int _contactPageSize = 15;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _load();
+    _voice.init();
+    _battery.enable(); // Empêche le téléphone de mettre l'app en veille
+    _foreground.init(); // Initialise les notifications locales
+    _referral.init(); // Initialise le système de parrainage
   }
 
   @override
@@ -442,6 +474,7 @@ class _AutoReplyPageState extends State<AutoReplyPage>
     _supabaseApiKey.dispose();
     _supabaseEmailController.dispose();
     _supabasePassword.dispose();
+    _voice.dispose();
     super.dispose();
   }
 
@@ -504,7 +537,9 @@ class _AutoReplyPageState extends State<AutoReplyPage>
           config.selectedContactIds.isNotEmpty &&
           hasScheduledContact,
       conversationMemoryEnabled:
-          config.conversationMemoryEnabled && supabaseSignedIn,
+          config.conversationMemoryEnabled &&
+          supabaseSignedIn &&
+          _premium.canUseFeature(Feature.conversationMemory),
     );
     if (savedConfig != null &&
         jsonEncode(effectiveConfig.toJson()) != jsonEncode(config.toJson())) {
@@ -537,6 +572,7 @@ class _AutoReplyPageState extends State<AutoReplyPage>
           .map((item) => item.map((key, value) => MapEntry('$key', value)))
           .toList();
     });
+    await _premium.init();
   }
 
   Future<void> _save({
@@ -581,6 +617,14 @@ class _AutoReplyPageState extends State<AutoReplyPage>
     }
     if (updated.enabled && updated.selectedContactIds.isEmpty) {
       _message('Choisissez au moins un contact autorisé.');
+      return;
+    }
+    if (!_premium.isPremium &&
+        updated.selectedContactIds.length > PremiumService.freeMaxContacts) {
+      _message(
+        'Limite gratuite : ${PremiumService.freeMaxContacts} contacts maximum. '
+        'Passez Premium pour débloquer les contacts illimités.',
+      );
       return;
     }
     if (updated.enabled &&
@@ -756,6 +800,13 @@ class _AutoReplyPageState extends State<AutoReplyPage>
       _message('Connectez-vous à Supabase avant d’activer la mémoire.');
       return;
     }
+    if (enabled && !_premium.canUseFeature(Feature.conversationMemory)) {
+      _message(
+        'La mémoire des conversations est une fonctionnalité Premium. '
+        'Passez Premium pour l’activer.',
+      );
+      return;
+    }
     if (enabled) {
       final confirmed = await showDialog<bool>(
         context: context,
@@ -921,6 +972,14 @@ class _AutoReplyPageState extends State<AutoReplyPage>
     final selectedIds = {..._config.selectedContactIds};
     final settings = {..._config.contactSettings};
     if (selected) {
+      if (!_premium.isPremium &&
+          selectedIds.length >= PremiumService.freeMaxContacts) {
+        _message(
+          'Limite gratuite : ${PremiumService.freeMaxContacts} contacts maximum. '
+          'Passez Premium pour débloquer les contacts illimités.',
+        );
+        return;
+      }
       selectedIds.add(id);
       settings.putIfAbsent(id, ContactAutomationSettings.new);
     } else {
@@ -966,6 +1025,28 @@ class _AutoReplyPageState extends State<AutoReplyPage>
     await _save(showMessage: false);
   }
 
+  /// Annonce vocalement un message reçu (mode voix, sans token IA).
+  /// À appeler depuis le moteur d’automatisation quand un message arrive.
+  Future<void> announceIncomingMessage({
+    required String contactName,
+    required String messagePreview,
+  }) async {
+    await _voice.announceMessage(
+      contactName: contactName,
+      messagePreview: messagePreview,
+    );
+    // Démarre le service de premier plan quand un message arrive
+    // (utile si l'app est en arrière-plan)
+    if (_foreground.isRunning == false && _config.enabled) {
+      await _foreground.start(automationActive: true);
+    }
+  }
+
+  /// Met à jour l'état du service de premier plan (active / en pause)
+  Future<void> _updateForegroundStatus() async {
+    await _foreground.update(automationActive: _config.enabled);
+  }
+
   Future<void> _togglePackage(String package) async {
     final packages = [..._config.packages];
     if (packages.contains(package)) {
@@ -1003,6 +1084,42 @@ class _AutoReplyPageState extends State<AutoReplyPage>
     await _save(enabled: value);
   }
 
+  /// Contacts filtrés par recherche, triés et paginés.
+  List<Map<String, dynamic>> get _filteredContacts {
+    var list = _knownContacts.where((contact) {
+      final name = (contact['name'] as String? ?? '').toLowerCase();
+      final pkg = (contact['packageName'] as String? ?? '').toLowerCase();
+      final search = _contactSearch.toLowerCase();
+      return name.contains(search) || pkg.contains(search);
+    }).toList();
+
+    list.sort((a, b) {
+      final nameA = (a['name'] as String? ?? '').toLowerCase();
+      final nameB = (b['name'] as String? ?? '').toLowerCase();
+      if (_contactSort == 'name') {
+        return nameA.compareTo(nameB);
+      } else {
+        final pkgA = (a['packageName'] as String? ?? '').toLowerCase();
+        final pkgB = (b['packageName'] as String? ?? '').toLowerCase();
+        return pkgA.compareTo(pkgB);
+      }
+    });
+
+    final start = _contactPage * _contactPageSize;
+    if (start >= list.length) return [];
+    return list.skip(start).take(_contactPageSize).toList();
+  }
+
+  int get _contactTotalPages =>
+      (_knownContacts.where((contact) {
+            final name = (contact['name'] as String? ?? '').toLowerCase();
+            final pkg = (contact['packageName'] as String? ?? '').toLowerCase();
+            final search = _contactSearch.toLowerCase();
+            return name.contains(search) || pkg.contains(search);
+          }).length /
+          _contactPageSize)
+          .ceil();
+
   @override
   Widget build(BuildContext context) {
     final remaining = (_config.dailyLimit - _sentToday).clamp(
@@ -1037,6 +1154,7 @@ class _AutoReplyPageState extends State<AutoReplyPage>
           ),
           const SizedBox(height: 16),
           ..._setupGuide(),
+          if (!_premium.isPremium) _buildTrialBanner(),
           _card(
             child: Row(
               children: [
@@ -1447,19 +1565,111 @@ class _AutoReplyPageState extends State<AutoReplyPage>
                     maxLines: 5,
                   ),
                 ),
+                const SizedBox(height: 12),
+                _actionRow(
+                  icon: Icons.volume_up_outlined,
+                  title: 'Mode Vocal',
+                  detail: _voice.isEnabled
+                      ? 'L\'application annonce les messages reçus'
+                      : 'Désactivé · aucune annonce vocale',
+                  action: _voice.isEnabled ? 'Désactiver' : 'Activer',
+                  onTap: () async {
+                    await _voice.setEnabled(!_voice.isEnabled);
+                    setState(() {});
+                  },
+                ),
+                const SizedBox(height: 8),
+                _actionRow(
+                  icon: Icons.battery_saver_outlined,
+                  title: 'Éveil du téléphone',
+                  detail: _battery.isWakelockEnabled
+                      ? 'Le téléphone reste éveillé pendant les réponses'
+                      : 'Le téléphone peut se mettre en veille',
+                  action: _battery.isWakelockEnabled ? 'Désactiver' : 'Activer',
+                  onTap: () async {
+                    await _battery.toggle();
+                    setState(() {});
+                  },
+                ),
+                const SizedBox(height: 12),
+                _actionRow(
+                  icon: Icons.description_outlined,
+                  title: 'Politique de confidentialité',
+                  detail: 'Lire comment vos données sont protégées',
+                  action: 'Voir',
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const PrivacyPolicyScreen(),
+                      ),
+                    );
+                  },
+                ),
               ],
             ),
           ),
           const SizedBox(height: 18),
           _heading('Contacts détectés · réponses autorisées uniquement ici'),
           _card(
-            child: _knownContacts.isEmpty
-                ? const Text(
-                    'Les pseudos seront enregistrés uniquement sur cet appareil après réception d’une notification d’une application sélectionnée.',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Recherche
+                TextField(
+                  key: const Key('autoreply-contact-search'),
+                  decoration: InputDecoration(
+                    labelText: 'Rechercher un contact',
+                    hintText: 'Nom ou application...',
+                    prefixIcon: const Icon(Icons.search, size: 18),
+                    border: const OutlineInputBorder(),
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(vertical: 8),
+                  ),
+                  onChanged: (value) {
+                    setState(() {
+                      _contactSearch = value;
+                      _contactPage = 0;
+                    });
+                  },
+                ),
+                const SizedBox(height: 10),
+                // Tri
+                Row(
+                  children: [
+                    const Text('Trier par : ', style: TextStyle(fontSize: 12, color: _muted)),
+                    const SizedBox(width: 8),
+                    DropdownButton<String>(
+                      value: _contactSort,
+                      items: const [
+                        DropdownMenuItem(value: 'name', child: Text('Nom')),
+                        DropdownMenuItem(value: 'package', child: Text('Application')),
+                      ],
+                      onChanged: (value) {
+                        if (value != null) {
+                          setState(() {
+                            _contactSort = value;
+                            _contactPage = 0;
+                          });
+                        }
+                      },
+                    ),
+                    const Spacer(),
+                    Text(
+                      '${_contactPage + 1} / ${_contactTotalPages > 0 ? _contactTotalPages : 1}',
+                      style: const TextStyle(fontSize: 11, color: _muted),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                if (_filteredContacts.isEmpty)
+                  const Text(
+                    'Aucun contact trouvé.',
                     style: TextStyle(color: _muted, fontSize: 12),
                   )
-                : Column(
-                    children: _knownContacts.map((contact) {
+                else
+                  Column(
+                    children: _filteredContacts.map((contact) {
                       final id = contact['id'] as String? ?? '';
                       final name = contact['name'] as String? ?? 'Contact';
                       final packageName =
@@ -1494,6 +1704,32 @@ class _AutoReplyPageState extends State<AutoReplyPage>
                       );
                     }).toList(),
                   ),
+                // Pagination
+                if (_filteredContacts.isNotEmpty && _contactTotalPages > 1)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        IconButton(
+                          icon: const Icon(Icons.chevron_left, size: 20),
+                          onPressed: _contactPage > 0
+                              ? () => setState(() => _contactPage--)
+                              : null,
+                          tooltip: 'Page précédente',
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.chevron_right, size: 20),
+                          onPressed: _contactPage < _contactTotalPages - 1
+                              ? () => setState(() => _contactPage++)
+                              : null,
+                          tooltip: 'Page suivante',
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
           ),
           const Padding(
             padding: EdgeInsets.only(top: 6),
@@ -1530,6 +1766,59 @@ class _AutoReplyPageState extends State<AutoReplyPage>
           const Text(
             'Android ne peut envoyer une réponse que si l’application source expose une action de réponse rapide.',
             style: TextStyle(color: _muted, fontSize: 11, height: 1.4),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Bannière d'essai gratuit de 3 jours affichée aux non-abonnés.
+  Widget _buildTrialBanner() {
+    final days = _premium.daysRemainingInTrial;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFDECEC),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFF6658F5)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.card_giftcard, color: Color(0xFF6658F5), size: 20),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Essai gratuit de 3 jours activé !',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFF6658F5),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Profitez de toutes les fonctionnalités Premium pendant encore '
+            '$days jour${days > 1 ? 's' : ''}. Ensuite, l’abonnement sera requis.',
+            style: const TextStyle(fontSize: 12, color: Colors.black87),
+          ),
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              onPressed: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const PremiumScreen()),
+                );
+              },
+              child: const Text('Voir les offres Premium'),
+            ),
           ),
         ],
       ),
