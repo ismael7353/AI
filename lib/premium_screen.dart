@@ -173,53 +173,52 @@ class _PremiumScreenState extends State<PremiumScreen> {
     );
   }
 
-  List<Widget> _buildOfferCards() {
-    // Utiliser les IDs de produits définis dans premium_service.dart
-    final monthlyId = PremiumService._premiumMonthlyId;
-    final yearlyId = PremiumService._premiumYearlyId;
-    
-    // Trouver les produits par ID
-    final monthly = _premium.products.firstWhere(
-      (p) => p.id == monthlyId,
-      orElse: () => ProductDetails(
-        id: monthlyId,
-        title: 'Premium 1 mois',
-        description: 'Abonnement mensuel',
-        price: '5 000',
-        rawPrice: '5000',
-        currency: 'XOF',
-      ),
-    );
-    final yearly = _premium.products.firstWhere(
-      (p) => p.id == yearlyId,
-      orElse: () => ProductDetails(
-        id: yearlyId,
-        title: 'Premium 1 an',
-        description: 'Abonnement annuel (2 mois offerts)',
-        price: '50 000',
-        rawPrice: '50000',
-        currency: 'XOF',
-      ),
-    );
+  
+List<Widget> _buildOfferCards() {
+  final monthly = _premium.products.where(
+    (p) => p.id == PremiumService.premiumMonthlyId,
+  );
 
-    return [
-      _buildOfferCard(
-        title: 'Premium 1 mois',
-        subtitle: 'Renouvelable chaque mois',
-        price: '${monthly.price} ${monthly.currency}',
-        isPopular: false,
-        onTap: () => _subscribe(monthly),
+  final yearly = _premium.products.where(
+    (p) => p.id == PremiumService.premiumYearlyId,
+  );
+
+  final monthlyProduct = monthly.isEmpty ? null : monthly.first;
+  final yearlyProduct = yearly.isEmpty ? null : yearly.first;
+
+  return [
+    _buildOfferCard(
+      title: 'Premium 1 mois',
+      subtitle: 'Renouvelable chaque mois',
+      price: monthlyProduct?.price ?? '5 000 MGA',
+      isPopular: false,
+      onTap: monthlyProduct == null
+          ? () => _showProductUnavailable()
+          : () => _subscribe(monthlyProduct),
+    ),
+    const SizedBox(height: 16),
+    _buildOfferCard(
+      title: 'Premium 1 an',
+      subtitle: 'Meilleur rapport qualité-prix',
+      price: yearlyProduct?.price ?? '50 000 MGA',
+      isPopular: true,
+      onTap: yearlyProduct == null
+          ? () => _showProductUnavailable()
+          : () => _subscribe(yearlyProduct),
+    ),
+  ];
+}
+
+void _showProductUnavailable() {
+  ScaffoldMessenger.of(context).showSnackBar(
+    const SnackBar(
+      content: Text(
+        'Ce produit est momentanément indisponible sur Google Play.',
       ),
-      const SizedBox(height: 16),
-      _buildOfferCard(
-        title: 'Premium 1 an',
-        subtitle: 'Meilleur rapport qualité-prix',
-        price: '${yearly.price} ${yearly.currency}',
-        isPopular: true,
-        onTap: () => _subscribe(yearly),
-      ),
-    ];
-  }
+    ),
+  );
+}
+
 
   Widget _buildOfferCard({
     required String title,
@@ -332,25 +331,39 @@ class _PremiumScreenState extends State<PremiumScreen> {
     ).toList();
   }
 
-  Future<void> _subscribe(ProductDetails product) async {
-    setState(() => _loading = true);
-    try {
-      await _premium.buyPremium(
-        yearly: product.id == PremiumService._premiumYearlyId,
+  
+Future<void> _subscribe(ProductDetails product) async {
+  setState(() => _loading = true);
+
+  try {
+    await _premium.buyPremium(
+      yearly: product.id == PremiumService.premiumYearlyId,
+    );
+
+    if (mounted && _premium.error != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(_premium.error!),
+          backgroundColor: Colors.red,
+        ),
       );
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Erreur lors de l\'achat : $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _loading = false);
+    }
+  } catch (e) {
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Erreur lors de l’achat : $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  } finally {
+    if (mounted) {
+      setState(() => _loading = false);
     }
   }
+}
+
 
   Future<void> _requestMobileMoneyAccess() async {
     setState(() => _loading = true);

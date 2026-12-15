@@ -32,6 +32,8 @@ class _ScreenshotReplyPageState extends State<ScreenshotReplyPage> {
     'Drôle',
     'Chaleureux',
     'Refus poli',
+    'Rizz (style TikTok)',
+    'Drague extra',
   ];
   bool _loading = false;
 

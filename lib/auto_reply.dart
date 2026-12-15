@@ -13,6 +13,8 @@ import 'package:flowphone/battery_service.dart';
 import 'package:flowphone/foreground_service.dart';
 import 'package:flowphone/referral_screen.dart';
 import 'package:flowphone/referral_service.dart';
+import 'package:flowphone/supabase_service.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 const _channel = MethodChannel('com.flowphone.flowphone/auto_reply');
 const _violet = Color(0xFF6658F5);
@@ -438,6 +440,7 @@ class _AutoReplyPageState extends State<AutoReplyPage>
   final BatteryService _battery = BatteryService.instance;
   final ForegroundService _foreground = ForegroundService.instance;
   final ReferralService _referral = ReferralService.instance;
+  final SupabaseService _supabase = SupabaseService.instance;
 
   // État de la liste contacts : recherche, tri, pagination
   String _contactSearch = '';
@@ -562,6 +565,17 @@ class _AutoReplyPageState extends State<AutoReplyPage>
       _supabaseSignedIn = supabaseStatus?['signedIn'] as bool? ?? false;
       _supabaseReachable = supabaseStatus?['reachable'] as bool? ?? false;
       _supabaseEmail = supabaseStatus?['email'] as String?;
+
+      // Initialise Supabase si configuré et connecté
+      if (supabaseUrl.isNotEmpty &&
+          supabaseApiKey.isNotEmpty &&
+          supabaseSignedIn &&
+          !_supabase.isInitialized) {
+        _supabase.init(
+          supabaseUrl: supabaseUrl,
+          supabaseAnonKey: supabaseApiKey,
+        );
+      }
       _knownContacts = (knownContacts ?? [])
           .whereType<Map<dynamic, dynamic>>()
           .map((item) => item.map((key, value) => MapEntry('$key', value)))
@@ -885,6 +899,98 @@ class _AutoReplyPageState extends State<AutoReplyPage>
     }
   }
 
+  /// Ouvre un dialog pour configurer la clé API du fournisseur sélectionné.
+  /// Redirige vers la page de récupération de la clé selon le provider.
+  /// Gemini est recommandé (meilleur rapport qualité/prix pour Madagascar).
+  Future<void> _openApiKeySetupDialog() async {
+    final providers = [
+      {'name': 'Gemini', 'recommended': true,
+       'url': 'https://makersuite.google.com/app/apikey',
+       'info': 'Recommandé — clés gratuites, excellent pour le français'},
+      {'name': 'OpenAI', 'recommended': false,
+       'url': 'https://platform.openai.com/api-keys',
+       'info': 'Populaire, clés payantes'},
+      {'name': 'OpenRouter', 'recommended': false,
+       'url': 'https://openrouter.ai/keys',
+       'info': 'Accès à plusieurs modèles'},
+    ];
+
+    final result = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Configurer une clé API IA'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Choisissez votre fournisseur IA :',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 12),
+              ...providers.map((p) => ListTile(
+                leading: Icon(
+                  (p['recommended'] == true) ? Icons.star : Icons.auto_awesome,
+                  color: (p['recommended'] == true) ? Colors.amber : null,
+                ),
+                title: Text(
+                  p['name'] as String,
+                  style: TextStyle(
+                    fontWeight: (p['recommended'] == true)
+                        ? FontWeight.bold
+                        : FontWeight.normal,
+                    color: (p['recommended'] == true) ? Colors.amber : null,
+                  ),
+                ),
+                subtitle: Text(p['info'] as String,
+                    style: const TextStyle(fontSize: 12)),
+                onTap: () => Navigator.pop(context, p['name'] as String),
+              )),
+              const Divider(),
+              ListTile(
+                leading: const Text('💡'),
+                title: const Text('Gemini recommandé'),
+                subtitle: const Text(
+                    'Clés gratuites, rapide, supporte bien le français.',
+                    style: TextStyle(fontSize: 12)),
+                onTap: () => Navigator.pop(context, 'Gemini'),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Annuler'),
+          ),
+        ],
+      ),
+    );
+
+    if (result == null || !mounted) return;
+
+    final providerInfo = providers.firstWhere(
+      (p) => p['name'] == result,
+      orElse: () => providers.first,
+    );
+
+    final url = providerInfo['url'] as String;
+    try {
+      await launchUrl(Uri.parse(url));
+      if (mounted) {
+        _message(
+          'Page ouverte pour obtenir votre clé API ${result}. '
+          'Copiez-la, puis collez-la ici dans AutoReply AI.',
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        _message('Impossible d’ouvrir le lien : $e');
+      }
+    }
+  }
+
   Future<void> _reactivateProvider() async {
     try {
       await _channel.invokeMethod<void>('clearProviderQuotaBlock', {
@@ -1120,6 +1226,56 @@ class _AutoReplyPageState extends State<AutoReplyPage>
           _contactPageSize)
           .ceil();
 
+  /// Carte d'appel à l'action pour configurer une clé API quand aucune n'est présente.
+  Widget _buildApiKeySetupCard() {
+    return Card(
+      color: const Color(0xFFF5F3FF),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.security, color: Color(0xFF6658F5)),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'Clé API IA requise',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFF20203A),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Ajoutez une clé API pour activer les réponses automatiques. '
+              'Gemini est recommandé : clés gratuites, rapide, excellent support du français.',
+              style: TextStyle(fontSize: 13, color: Color(0xFF85859A)),
+            ),
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              height: 44,
+              child: FilledButton.icon(
+                icon: const Icon(Icons.add, size: 18),
+                label: const Text('Configurer ma clé API'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFF6658F5),
+                ),
+                onPressed: _openApiKeySetupDialog,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final remaining = (_config.dailyLimit - _sentToday).clamp(
@@ -1153,6 +1309,7 @@ class _AutoReplyPageState extends State<AutoReplyPage>
             ),
           ),
           const SizedBox(height: 16),
+          if (!_hasApiKey) _buildApiKeySetupCard(),
           ..._setupGuide(),
           if (!_premium.isPremium) _buildTrialBanner(),
           _card(
@@ -1541,10 +1698,10 @@ class _AutoReplyPageState extends State<AutoReplyPage>
                 const SizedBox(height: 8),
                 Text('Limite par jour : ${_config.dailyLimit} réponses'),
                 Slider(
-                  value: _config.dailyLimit.clamp(5, 10000).toDouble(),
+                  value: _config.dailyLimit.clamp(5, 500).toDouble(),
                   min: 5,
-                  max: 10000,
-                  divisions: 19,
+                  max: 500,
+                  divisions: 99,
                   onChanged: (value) {
                     setState(
                       () => _config = _config.copyWith(
